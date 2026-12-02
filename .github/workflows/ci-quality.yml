@@ -1,0 +1,99 @@
+name: CI Quality & Tests
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  quality-gate:
+    name: PHPUnit, Coverage & SonarCloud
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: sistema_hoteis_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d sistema_hoteis_test"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+
+    steps:
+      - name: Checkout do código-fonte
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Configurar PHP 8.2 com PCOV
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          extensions: pdo, pdo_pgsql, mbstring, iconv
+          coverage: pcov
+          tools: composer:v2
+
+      - name: Validar sintaxe PHP (Lint)
+        run: |
+          php -l config.php
+          php -l index.php
+          find src tests -type f -name '*.php' -print0 | xargs -0 -n1 php -l
+
+      - name: Instalar dependências via Composer
+        run: composer install --no-interaction --prefer-dist
+
+      - name: Importar schema e dados iniciais no PostgreSQL 18
+        env:
+          PGPASSWORD: postgres
+        run: |
+          if ! command -v psql >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y postgresql-client
+          fi
+          tr -d '\r' < database.sql \
+            | sed -E '/^(CREATE|ALTER) DATABASE sistema_hoteis/d' \
+            | psql -h 127.0.0.1 -p 5432 -U postgres -d sistema_hoteis_test -v ON_ERROR_STOP=1
+
+      - name: Executar suítes Unit e Integration com cobertura Clover
+        env:
+          CI: 'true'
+          DB_HOST: 127.0.0.1
+          DB_PORT: '5432'
+          DB_NAME: sistema_hoteis_test
+          DB_USER: postgres
+          DB_PASS: postgres
+        run: |
+          vendor/bin/phpunit --coverage-clover coverage.xml --coverage-text
+          sed -i "s|${GITHUB_WORKSPACE}/||g" coverage.xml
+
+      - name: Verificar meta mínima obrigatória de cobertura (>= 75%)
+        run: |
+          php -r '
+            $xml = simplexml_load_file("coverage.xml");
+            if ($xml === false || !isset($xml->project->metrics)) {
+                fwrite(STDERR, "Erro: relatório coverage.xml ausente ou inválido.\n");
+                exit(1);
+            }
+            $total = (int) $xml->project->metrics["statements"];
+            $cobertas = (int) $xml->project->metrics["coveredstatements"];
+            $percentual = $total > 0 ? ($cobertas / $total) * 100.0 : 0.0;
+            printf("Cobertura de linhas verificada em src/: %.2f%% (%d/%d linhas)\n", $percentual, $cobertas, $total);
+            if ($percentual < 75.0) {
+                fwrite(STDERR, sprintf("Falha no Quality Gate: cobertura %.2f%% abaixo do mínimo de 75.00%%.\n", $percentual));
+                exit(1);
+            }
+          '
+
+      - name: Executar análise estática e cobertura no SonarCloud
+        uses: SonarSource/sonarcloud-github-action@master
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}

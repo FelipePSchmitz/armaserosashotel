@@ -1,166 +1,248 @@
 # Armas & Rosas Hotel — Sistema de Gerenciamento
 
-Sistema web de gerenciamento hoteleiro desenvolvido como projeto acadêmico, utilizando PHP, PostgreSQL, HTML e CSS. O sistema permite visualizar informações do hotel, quartos, hóspedes e reservas, além de cadastrar novas reservas com validações.
+[![CI Quality & Tests](https://github.com/SamuelGoisz/armaserosashotel/actions/workflows/ci-quality.yml/badge.svg)](https://github.com/SamuelGoisz/armaserosashotel/actions/workflows/ci-quality.yml)
+[![Quality Gate Status](https://sonarcloud.io/api/project_badges/measure?project=SamuelGoisz_armaserosashotel&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=SamuelGoisz_armaserosashotel)
+[![Coverage](https://sonarcloud.io/api/project_badges/measure?project=SamuelGoisz_armaserosashotel&metric=coverage)](https://sonarcloud.io/summary/new_code?id=SamuelGoisz_armaserosashotel)
 
-## Funcionalidades
+Sistema web de gerenciamento hoteleiro desenvolvido em **PHP 8.2+**, **PostgreSQL**, **HTML5** e **CSS3**, estruturado em camadas PSR-4 com suíte automatizada de testes **PHPUnit** (unitários e de integração), pipeline de **Integração Contínua (GitHub Actions)** e inspeção contínua de qualidade e segurança via **SonarCloud**.
 
-- Dashboard com total de hotéis, quartos, hóspedes e reservas.
-- Consulta dos quartos cadastrados, incluindo tipo, andar, capacidade, status e valor da diária.
-- Consulta dos hóspedes cadastrados.
-- Listagem das reservas realizadas.
-- Cadastro de novas reservas.
-- Validação das datas de check-in e check-out.
-- Validação da quantidade de hóspedes de acordo com a capacidade do quarto.
-- Verificação de disponibilidade do quarto no período solicitado.
-- Cálculo automático do valor total da hospedagem.
-- Registro da reserva e do histórico de status no banco de dados.
-- Interface responsiva para diferentes tamanhos de tela.
+---
+
+## Guia Rápido para Avaliação (Resumo em 4 passos)
+
+Se você já possui **PHP 8.2+** (com `pdo_pgsql`), **Composer** e **PostgreSQL** instalados:
+
+```powershell
+# 1. Instalar dependências (PHPUnit + Autoload PSR-4)
+composer install
+
+# 2. Rodar imediatamente os testes unitários (NÃO precisa de banco ligado)
+composer test:unit -- --testdox
+
+# 3. Configurar credenciais locais do PostgreSQL (copiar .env.example -> .env e editar DB_PASS)
+copy .env.example .env
+
+# 4. Subir a aplicação (após importar database.sql no banco sistema_hoteis)
+php -S localhost:8000
+```
+
+> **Dica:** A aplicação web (`index.php` / `config.php`) possui *fallback* automático de autoload PSR-4, funcionando no **XAMPP** mesmo antes de rodar `composer install`. O Composer é necessário apenas para executar a suíte do **PHPUnit**.
+
+---
+
+## Funcionalidades e Requisitos Atendidos
+
+- **RF01 — Validação cronológica estrita (`CalculadoraReserva`)**: validação de datas no formato `Y-m-d` e ordem `check-out > check-in` com `DateTimeImmutable`.
+- **RF02 — Cálculo preciso de diárias e valor total (`CalculadoraReserva`)**: apuração exata do número de diárias e arredondamento monetário (`round(..., 2)`).
+- **RF03 — Limite máximo de capacidade (`ReservaValidator`)**: validação de quantidade inteira positiva de hóspedes (`>= 1`) frente à capacidade do tipo de quarto.
+- **RF04 — Bloqueio por status operacional (`ReservaValidator`)**: bloqueio explícito de quartos com status diferente de `'disponivel'` (como `'manutencao'` — Quarto 105 / ID 8 — e `'inativo'`).
+- **RF05 — Prevenção de overbooking (`QuartoRepository`)**: verificação de conflitos em reservas `'pendente'` ou `'confirmada'`, permitindo check-in no mesmo dia de um check-out anterior e ignorando `'cancelada'` ou `'concluida'`.
+- **RF06 — Persistência transacional atômica (`ReservaRepository` / `ReservaService`)**: gravação com `BEGIN` / `COMMIT` / `ROLLBACK` em `reserva`, `reserva_quarto` e `historico_reserva`, sem registros órfãos em caso de falha.
+- **RF07 — Painel administrativo e segurança de saída (`PainelRepository` / `Formatador`)**: contadores agregados do Dashboard, listagens operacionais, moeda BRL (`1.234,56`), classes CSS `status-*` e sanitização anti-XSS (`htmlspecialchars` UTF-8).
 
 ## Tecnologias utilizadas
 
-- PHP
-- PostgreSQL
-- PDO (PHP Data Objects)
-- HTML5
-- CSS3
-- XAMPP (Apache)
-- pgAdmin (opcional, para gerenciamento do banco de dados)
-
-## Requisitos
-
-Para executar o projeto localmente, é necessário ter:
-
-- XAMPP com Apache.
-- PHP com suporte ao PDO e à extensão PDO_PGSQL.
-- PostgreSQL instalado e em execução.
-- Navegador web.
-- O banco de dados `sistema_hoteis` criado e populado com o script SQL do projeto.
+- **PHP 8.2+** (`declare(strict_types=1);`, PSR-4 Autoload)
+- **PostgreSQL 18** (compatível com PostgreSQL 14+) + **PDO (`ext-pdo_pgsql`)**
+- **HTML5 & CSS3** (layout responsivo sem frameworks externos)
+- **Composer** & **PHPUnit 10/11** (`#[DataProvider]`, Mocks/Stubs e PCOV)
+- **GitHub Actions** (CI automatizado com container `postgres:18`)
+- **SonarCloud** (análise estática de qualidade, segurança e cobertura)
+- **XAMPP (Apache)** / **pgAdmin** para execução local
 
 ## Estrutura do projeto
 
 ```text
 armaserosashotel/
-├── index.php
-├── config.php
-├── styles.css
-├── database.sql
-└── README.md
+├── .github/
+│   └── workflows/
+│       └── ci-quality.yml                # Pipeline CI/CD (PHP 8.2, PostgreSQL 18, PHPUnit, SonarCloud)
+├── src/
+│   ├── Database/
+│   │   └── Conexao.php                   # Conexão PDO segura via variáveis de ambiente / .env
+│   ├── Domain/
+│   │   └── CalculadoraReserva.php        # RF01 e RF02: datas, diárias e cálculo do valor total
+│   ├── Repository/
+│   │   ├── PainelRepository.php          # RF07: totais agregados do Dashboard e listagens
+│   │   ├── QuartoRepository.php          # RF05: busca de quarto e detecção de overbooking
+│   │   └── ReservaRepository.php         # RF06: transação atômica nas 3 tabelas de reserva
+│   ├── Service/
+│   │   └── ReservaService.php            # Orquestração das regras de negócio de criação de reserva
+│   ├── Support/
+│   │   └── Formatador.php                # RF07: formatação BRL, classes CSS de status e anti-XSS
+│   └── Validator/
+│       └── ReservaValidator.php          # RF03 e RF04: validação de entradas, capacidade e status
+├── tests/
+│   ├── Integration/
+│   │   └── PersistenciaReservaTest.php   # Testes integrados com PostgreSQL real (COMMIT/ROLLBACK)
+│   └── Unit/
+│       ├── CalculadoraReservaTest.php    # Testes unitários de datas, diárias e precisão decimal
+│       ├── CapacidadeQuartoTest.php      # Testes unitários de capacidade e bloqueio de manutenção
+│       ├── ConsultaPainelTest.php        # Testes unitários do painel, formatação BRL, CSS e XSS
+│       └── DisponibilidadeQuartoTest.php # Testes unitários de conflito de período (overbooking)
+├── .env.example                          # Modelo de configuração de variáveis de ambiente
+├── .gitignore                            # Arquivos ignorados pelo Git
+├── composer.json                         # Dependências, autoload PSR-4 e scripts de teste
+├── composer.lock                         # Versões exatas travadas das dependências
+├── config.php                            # Inicialização segura da conexão PDO para a aplicação
+├── database.sql                          # Estrutura completa e carga inicial do PostgreSQL
+├── index.php                             # Controlador frontal enxuto e interface HTML5
+├── phpunit.xml                           # Configuração das suítes Unit, Integration e Clover XML
+├── sonar-project.properties              # Configuração do SonarCloud Quality Gate
+└── styles.css                            # Folha de estilos da aplicação
 ```
 
-## Instalação e configuração
+---
 
-### 1. Clonar o repositório
+## Instalação e Configuração Passo a Passo
+
+### Pré-requisitos
+
+- **PHP 8.2+** com as extensões `pdo`, `pdo_pgsql`, `mbstring` e `iconv` habilitadas no `php.ini`.
+  - *No XAMPP (`C:\xampp\php\php.ini`) ou PHP standalone (`php --ini`), certifique-se de remover o `;` na frente de `extension=pdo_pgsql` e `extension=pgsql`.*
+- **PostgreSQL** em execução (com **pgAdmin** ou `psql`).
+- **XAMPP (Apache)** ou servidor embutido do PHP (`php -S`).
+- **Composer** instalado (para executar os testes do PHPUnit).
+
+### 1. Clonar o repositório e instalar dependências
 
 ```bash
 git clone https://github.com/SamuelGoisz/armaserosashotel.git
+cd armaserosashotel
+composer install
 ```
 
-### 2. Colocar o projeto no XAMPP
+### 2. Criar o banco de dados e importar o `database.sql`
 
-Copie a pasta do projeto para o diretório `htdocs` do XAMPP.
-
-Exemplo no Windows:
-
-```text
-C:\xampp\htdocs\armaserosashotel
-```
-
-### 3. Iniciar o Apache
-
-Abra o painel do XAMPP e inicie o módulo **Apache**.
-
-O PostgreSQL deve estar instalado e funcionando separadamente, pois não faz parte dos serviços padrão do XAMPP.
-
-### 4. Criar o banco de dados
-
-No PostgreSQL, crie um banco de dados com o nome:
+No PostgreSQL, crie um banco chamado `sistema_hoteis`:
 
 ```sql
 CREATE DATABASE sistema_hoteis;
 ```
 
-### 5. Importar o script SQL
+Em seguida, importe o arquivo `database.sql` usando **uma** das opções abaixo:
 
-Execute o arquivo `database.sql` no banco de dados `sistema_hoteis`.
+- **Pelo pgAdmin 4 (Query Tool):**
+  1. Clique com o botão direito no banco `sistema_hoteis` → **Query Tool**.
+  2. Abra o arquivo `database.sql` e clique diretamente em **Execute / Run (F5)**.
 
-A importação pode ser realizada pelo pgAdmin, utilizando o Query Tool, ou por outro cliente PostgreSQL compatível.
+- **Pelo terminal (`psql` — Windows, Linux ou macOS):**
+  ```bash
+  psql -h localhost -p 5432 -U postgres -d sistema_hoteis -f database.sql -v ON_ERROR_STOP=1
+  ```
 
-O script contém a estrutura das tabelas, relacionamentos e dados fictícios para utilização e testes do sistema.
+### 3. Configurar o arquivo `.env` (Conexão Segura)
 
-### 6. Configurar a conexão
+Por segurança, o sistema **não possui senhas fixas no código-fonte**. Na raiz do projeto, crie o arquivo `.env` a partir do modelo `.env.example`:
 
-O arquivo `config.php` é responsável pela conexão entre o PHP e o PostgreSQL utilizando PDO.
+- **Windows (CMD / PowerShell):**
+  ```powershell
+  copy .env.example .env
+  ```
+- **Linux / macOS / Git Bash:**
+  ```bash
+  cp .env.example .env
+  ```
 
-As configurações de conexão incluem:
+Abra o arquivo `.env` e preencha `DB_PASS` com a senha local do seu PostgreSQL:
 
-- Host: `localhost`
-- Porta: `5432`
-- Banco de dados: `sistema_hoteis`
-- Usuário: usuário configurado no PostgreSQL
-- Senha: senha local do usuário do PostgreSQL
-
-Caso necessário, ajuste as credenciais no arquivo `config.php` conforme a configuração do PostgreSQL instalado na máquina.
-
-> Não utilize credenciais reais de produção em arquivos publicados em repositórios públicos.
-
-## Executando o projeto
-
-Após configurar o Apache e o banco de dados, abra o navegador e acesse:
-
-```text
-http://localhost/armaserosashotel/
+```ini
+DB_HOST=localhost
+DB_PORT=5432
+DB_NAME=sistema_hoteis
+DB_USER=postgres
+DB_PASS=sua_senha_local
 ```
 
-## Como testar o sistema
+---
 
-### 1. Dashboard
+## Executando o Sistema no Navegador
 
-Verifique se os totais de hotéis, quartos, hóspedes e reservas são exibidos corretamente.
+Escolha a opção mais prática no seu ambiente:
 
-### 2. Consultar quartos
+### Opção A — Servidor embutido do PHP (direto da pasta do projeto)
 
-Acesse a seção **Quartos** e confira os dados dos quartos cadastrados, incluindo capacidade e valor da diária.
+```bash
+php -S localhost:8000
+```
 
-### 3. Consultar hóspedes
+Acesse no navegador: `http://localhost:8000`
 
-Acesse a seção **Hóspedes** para visualizar os hóspedes disponíveis para realizar reservas.
+### Opção B — XAMPP (Apache)
 
-### 4. Realizar uma reserva
+1. Copie ou clone a pasta do projeto em `C:\xampp\htdocs\armaserosashotel` (certificando-se de que o arquivo `.env` esteja dentro dela).
+2. Inicie o módulo **Apache** no painel do XAMPP.
+3. Acesse no navegador: `http://localhost/armaserosashotel/`
 
-Na seção **Nova Reserva**:
+### Roteiro de Teste Manual na Interface Web
 
-1. Selecione um hóspede.
-2. Selecione um quarto.
-3. Informe a data de check-in.
-4. Informe a data de check-out.
-5. Informe a quantidade de hóspedes.
-6. Clique em **Cadastrar Reserva**.
+1. **Dashboard**: confira os 4 cards com totais de hotéis (`3`), quartos (`24`), hóspedes (`15`) e reservas (`22`).
+2. **Reserva válida**: em **Nova Reserva**, selecione *Ana Silva*, *Quarto 101 - Standard (Até 2 hóspedes)*, informe datas futuras válidas e `2` hóspedes → a reserva é gravada com status `pendente` e redireciona para `#reservas`.
+3. **Bloqueio de quarto em manutenção (RF04)**: selecione *Quarto 105 - Standard (Até 2 hóspedes) — [Em manutenção]* → o sistema bloqueia o cadastro exibindo mensagem de erro.
+4. **Capacidade excedida (RF03)**: selecione um quarto *Standard (Até 2 hóspedes)* e informe `3` hóspedes → o sistema bloqueia informando o limite máximo.
+5. **Datas inválidas (RF01)** e **Overbooking (RF05)**: tente check-out igual/anterior ao check-in ou tente reservar o mesmo quarto no mesmo período recém-cadastrado → o sistema bloqueia a operação.
 
-### 5. Verificar validações
+---
 
-Teste situações como:
+## Executando os Testes Automatizados (PHPUnit)
 
-- Check-out anterior ou igual ao check-in.
-- Quantidade de hóspedes inferior a 1.
-- Quantidade de hóspedes superior à capacidade do quarto.
-- Tentativa de reservar um quarto já ocupado no período selecionado.
+Todos os comandos abaixo funcionam tanto no **Windows (PowerShell / CMD)** quanto no **Linux / macOS**:
 
-O sistema deve apresentar mensagens de erro quando os dados forem inválidos ou quando o quarto estiver indisponível.
+### 1. Suíte de Testes Unitários (não requer PostgreSQL ligado)
 
-### 6. Confirmar o cadastro
+Valida `CalculadoraReserva`, `ReservaValidator`, `QuartoRepository`, `PainelRepository`, `Formatador`, `Conexao` e `ReservaService` com *Data Providers* e *Mocks/Stubs*:
 
-Após realizar uma reserva válida, verifique se ela aparece na seção **Reservas**, com o hóspede, datas, status e valor total.
+```bash
+composer test:unit
+# Com checklist detalhado de cada caso de teste:
+php vendor/bin/phpunit --testsuite Unit --no-coverage --testdox
+```
 
-## Observações
+### 2. Suíte de Testes de Integração (requer PostgreSQL configurado no `.env`)
 
-- Os dados fornecidos no script SQL são fictícios e destinados a testes e demonstrações acadêmicas.
-- O sistema utiliza PostgreSQL como banco de dados.
-- O Apache é responsável por executar e disponibilizar o sistema PHP localmente.
-- O arquivo `styles.css` deve permanecer na raiz do projeto, pois é carregado pelo `index.php`.
-- O sistema registra as reservas com status inicial `pendente`.
+Valida `COMMIT` atômico nas 3 tabelas (`reserva`, `reserva_quarto`, `historico_reserva`), `ROLLBACK` sem registros órfãos em violações de constraints, prevenção de overbooking e bloqueio do Quarto ID 8 (`manutencao`), limpando os registros criados ao final:
 
-## Autor
+```bash
+composer test:integration
+# Com checklist detalhado:
+php vendor/bin/phpunit --testsuite Integration --no-coverage --testdox
+```
 
-Desenvolvido por Samuel Gois.
+*(Caso o PostgreSQL não esteja ativo localmente, a suíte de integração sinaliza `Skipped` de forma controlada; no CI ela é executada obrigatoriamente).*
+
+### 3. Executar Todas as Suítes
+
+```bash
+composer test -- --testdox
+```
+
+### 4. Relatório de Cobertura de Código (`coverage.xml`)
+
+Requer extensão `pcov` ou `xdebug` (`XDEBUG_MODE=coverage`) ativa no PHP:
+
+```bash
+composer test:coverage
+# Ou diretamente:
+php vendor/bin/phpunit --coverage-clover coverage.xml --coverage-text
+```
+
+---
+
+## Integração Contínua (GitHub Actions) e SonarCloud
+
+O workflow [`.github/workflows/ci-quality.yml`](.github/workflows/ci-quality.yml) roda automaticamente em todo `push` e `pull_request` na branch `main` (sem necessidade de infraestrutura local):
+
+1. Validação sintática (`php -l`) em todos os arquivos do projeto.
+2. Subida automática de container `postgres:18` com *healthcheck* e carga limpa do `database.sql` no banco `sistema_hoteis_test`.
+3. Execução das suítes `Unit` e `Integration` no PHP 8.2 com `pcov`.
+4. Trava automática de qualidade verificando cobertura de linhas `>= 75%` em `src/`.
+5. Envio das métricas e do `coverage.xml` para o **SonarCloud** (utilizando `GITHUB_TOKEN` e `SONAR_TOKEN`).
+
+## Autores
+
+- **Felipe Pauli Schmitz**
+- **Matheus Lersch Scarpini da Silva**
+- **Samuel Gois**
 
 Projeto acadêmico — Sistema de Gerenciamento Hoteleiro.
+
