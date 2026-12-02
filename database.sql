@@ -29,10 +29,10 @@ SET row_security = off;
 -- Name: sistema_hoteis; Type: DATABASE; Schema: -; Owner: postgres
 --
 
-CREATE DATABASE sistema_hoteis WITH TEMPLATE = template0 ENCODING = 'UTF8' LOCALE_PROVIDER = libc LOCALE = 'C';
+-- CREATE DATABASE sistema_hoteis WITH TEMPLATE = template0 ENCODING = 'UTF8' LOCALE_PROVIDER = libc LOCALE = 'C';
 
 
-ALTER DATABASE sistema_hoteis OWNER TO postgres;
+-- ALTER DATABASE sistema_hoteis OWNER TO postgres;
 
 
 SET statement_timeout = 0;

@@ -1,6 +1,19 @@
-
 <?php
-require_once 'config.php';
+
+declare(strict_types=1);
+
+use App\Domain\CalculadoraReserva;
+use App\Repository\PainelRepository;
+use App\Repository\QuartoRepository;
+use App\Repository\ReservaRepository;
+use App\Service\ReservaService;
+use App\Support\Formatador;
+use App\Validator\ReservaValidator;
+
+if (is_file(__DIR__ . '/vendor/autoload.php')) {
+    require_once __DIR__ . '/vendor/autoload.php';
+}
+require_once __DIR__ . '/config.php';
 
 $mensagemErro = '';
 
@@ -10,201 +23,53 @@ $checkin = '';
 $checkout = '';
 $quantidade = '';
 
-$hoteis = $pdo->query("
-    SELECT * FROM hotel ORDER BY id_hotel
-")->fetchAll();
+$painelRepository = new PainelRepository($pdo);
+$quartoRepository = new QuartoRepository($pdo);
+$reservaRepository = new ReservaRepository($pdo);
+$calculadoraReserva = new CalculadoraReserva();
+$reservaValidator = new ReservaValidator($quartoRepository);
+$reservaService = new ReservaService(
+    $calculadoraReserva,
+    $reservaValidator,
+    $quartoRepository,
+    $reservaRepository
+);
 
-$quartos = $pdo->query("
-    SELECT
-        q.*,
-        t.nome AS tipo_quarto,
-        t.preco_diaria,
-        t.capacidade
-    FROM quarto q
-    JOIN tipo_quarto t
-        ON q.id_tipo_quarto = t.id_tipo_quarto
-    ORDER BY q.numero
-")->fetchAll();
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
+    $idHospede = (string) ($_POST['id_hospede'] ?? '');
+    $idQuarto = (string) ($_POST['id_quarto'] ?? '');
+    $checkin = (string) ($_POST['checkin'] ?? '');
+    $checkout = (string) ($_POST['checkout'] ?? '');
+    $quantidade = (string) ($_POST['quantidade_hospedes'] ?? '');
 
-$hospedes = $pdo->query("
-    SELECT * FROM hospede ORDER BY nome
-")->fetchAll();
-
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-
-    $idHospede = $_POST['id_hospede'] ?? '';
-    $idQuarto = $_POST['id_quarto'] ?? '';
-    $checkin = $_POST['checkin'] ?? '';
-    $checkout = $_POST['checkout'] ?? '';
-    $quantidade = $_POST['quantidade_hospedes'] ?? '';
-
-    $quantidadeInt = filter_var($quantidade, FILTER_VALIDATE_INT);
-
-    // Validação das datas
-    if (
-        !$checkin ||
-        !$checkout ||
-        strtotime($checkout) <= strtotime($checkin)
-    ) {
-        $mensagemErro = 'A data do check-out deve ser posterior à data do check-in.';
-    }
-
-    // Validação da quantidade de hóspedes
-    elseif (!$quantidadeInt || $quantidadeInt < 1) {
-        $mensagemErro = 'Informe uma quantidade válida de hóspedes.';
-    }
-
-    else {
-        $dias = (strtotime($checkout) - strtotime($checkin)) / 86400;
-
-        $stmt = $pdo->prepare("
-            SELECT
-                q.id_quarto,
-                t.preco_diaria,
-                t.capacidade
-            FROM quarto q
-            JOIN tipo_quarto t
-                ON q.id_tipo_quarto = t.id_tipo_quarto
-            WHERE q.id_quarto = ?
-        ");
-
-        $stmt->execute([$idQuarto]);
-        $quarto = $stmt->fetch();
-
-        if (!$quarto) {
-            $mensagemErro = 'Quarto inválido. Selecione um quarto disponível.';
-        }
-
-        elseif ($quantidadeInt > $quarto['capacidade']) {
-            $mensagemErro = 'Capacidade excedida! Este quarto comporta no máximo '
-                . $quarto['capacidade'] . ' hóspede(s).';
-        }
-
-        else {
-            // Verifica conflitos de reservas
-            $stmt = $pdo->prepare("
-                SELECT COUNT(*)
-                FROM reserva r
-                JOIN reserva_quarto rq
-                    ON r.id_reserva = rq.id_reserva
-                WHERE rq.id_quarto = ?
-                AND r.status IN ('pendente', 'confirmada')
-                AND r.checkin_previsto < ?
-                AND r.checkout_previsto > ?
-            ");
-
-            $stmt->execute([
-                $idQuarto,
-                $checkout,
-                $checkin
-            ]);
-
-            if ($stmt->fetchColumn() > 0) {
-                $mensagemErro = 'Quarto indisponível para o período selecionado.';
-            }
-
-            else {
-                $valorTotal = $quarto['preco_diaria'] * $dias;
-
-                try {
-                    $pdo->beginTransaction();
-
-                    $stmt = $pdo->prepare("
-                        INSERT INTO reserva (
-                            id_hospede,
-                            data_reserva,
-                            checkin_previsto,
-                            checkout_previsto,
-                            quantidade_hospedes,
-                            status,
-                            valor_total
-                        )
-                        VALUES (?, CURRENT_DATE, ?, ?, ?, 'pendente', ?)
-                        RETURNING id_reserva
-                    ");
-
-                    $stmt->execute([
-                        $idHospede,
-                        $checkin,
-                        $checkout,
-                        $quantidadeInt,
-                        $valorTotal
-                    ]);
-
-                    $idReserva = $stmt->fetchColumn();
-
-                    $stmt = $pdo->prepare("
-                        INSERT INTO reserva_quarto (
-                            id_reserva,
-                            id_quarto,
-                            valor_diaria,
-                            quantidade_diarias,
-                            valor_total
-                        )
-                        VALUES (?, ?, ?, ?, ?)
-                    ");
-
-                    $stmt->execute([
-                        $idReserva,
-                        $idQuarto,
-                        $quarto['preco_diaria'],
-                        $dias,
-                        $valorTotal
-                    ]);
-
-                    $stmt = $pdo->prepare("
-                        INSERT INTO historico_reserva (
-                            id_reserva,
-                            status_anterior,
-                            status_novo,
-                            observacao
-                        )
-                        VALUES (?, NULL, 'pendente', 'Reserva criada')
-                    ");
-
-                    $stmt->execute([$idReserva]);
-
-                    $pdo->commit();
-
-                    header("Location: index.php#reservas");
-                    exit;
-
-                } catch (Exception $e) {
-                    if ($pdo->inTransaction()) {
-                        $pdo->rollBack();
-                    }
-
-                    $mensagemErro = 'Não foi possível criar a reserva. Verifique os dados e tente novamente.';
-                }
-            }
-        }
+    try {
+        $reservaService->criarReserva($_POST);
+        header('Location: index.php#reservas');
+        exit;
+    } catch (InvalidArgumentException | DomainException $excecao) {
+        $mensagemErro = $excecao->getMessage();
+    } catch (Throwable) {
+        $mensagemErro = 'Não foi possível criar a reserva. Verifique os dados e tente novamente.';
     }
 }
 
-// Consultas para exibição
-$reservas = $pdo->query("
-    SELECT
-        r.*,
-        h.nome AS hospede
-    FROM reserva r
-    JOIN hospede h
-        ON r.id_hospede = h.id_hospede
-    ORDER BY r.data_reserva DESC
-")->fetchAll();
+$totais = $painelRepository->obterTotaisDashboard();
+$totalHoteis = $totais['hoteis'];
+$totalQuartos = $totais['quartos'];
+$totalHospedes = $totais['hospedes'];
+$totalReservas = $totais['reservas'];
 
-$totalHoteis = $pdo->query("SELECT COUNT(*) FROM hotel")->fetchColumn();
-$totalQuartos = $pdo->query("SELECT COUNT(*) FROM quarto")->fetchColumn();
-$totalHospedes = $pdo->query("SELECT COUNT(*) FROM hospede")->fetchColumn();
-$totalReservas = $pdo->query("SELECT COUNT(*) FROM reserva")->fetchColumn();
+$quartos = $painelRepository->listarQuartos();
+$hospedes = $painelRepository->listarHospedes();
+$reservas = $painelRepository->listarReservas();
 ?>
-
 <!DOCTYPE html>
 <html lang="pt-br">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
-    <title>Armas & Rosas Hotel</title>
+    <title>Armas &amp; Rosas Hotel</title>
 
     <link rel="stylesheet" href="styles.css">
 </head>
@@ -214,10 +79,9 @@ $totalReservas = $pdo->query("SELECT COUNT(*) FROM reserva")->fetchColumn();
 <aside class="sidebar">
 
     <div class="brand">
-        <h2>Armas & Rosas</h2>
+        <h2>Armas &amp; Rosas</h2>
         <span>GRAND HOTEL</span>
     </div>
-
 
     <nav>
         <a href="#dashboard">Dashboard</a>
@@ -238,7 +102,7 @@ $totalReservas = $pdo->query("SELECT COUNT(*) FROM reserva")->fetchColumn();
     <header class="page-header">
         <div>
             <span class="eyebrow">PAINEL ADMINISTRATIVO</span>
-            <h1>Bem-vindo ao Armas & Rosas</h1>
+            <h1>Bem-vindo ao Armas &amp; Rosas</h1>
             <p>Gerencie suas reservas, quartos e hóspedes.</p>
         </div>
     </header>
@@ -291,10 +155,10 @@ $totalReservas = $pdo->query("SELECT COUNT(*) FROM reserva")->fetchColumn();
 
         <form method="POST" action="index.php#nova-reserva">
 
-            <?php if ($mensagemErro): ?>
+            <?php if ($mensagemErro !== ''): ?>
                 <div class="alert-error" role="alert">
                     <strong>Não foi possível realizar a reserva.</strong>
-                    <span><?= htmlspecialchars($mensagemErro) ?></span>
+                    <span><?= Formatador::escapar($mensagemErro) ?></span>
                 </div>
             <?php endif; ?>
 
@@ -308,10 +172,10 @@ $totalReservas = $pdo->query("SELECT COUNT(*) FROM reserva")->fetchColumn();
 
                         <?php foreach ($hospedes as $hospede): ?>
                             <option
-                                value="<?= $hospede['id_hospede'] ?>"
-                                <?= $idHospede == $hospede['id_hospede'] ? 'selected' : '' ?>
+                                value="<?= Formatador::escapar((string) $hospede['id_hospede']) ?>"
+                                <?= $idHospede === (string) $hospede['id_hospede'] ? 'selected' : '' ?>
                             >
-                                <?= htmlspecialchars($hospede['nome']) ?>
+                                <?= Formatador::escapar((string) $hospede['nome']) ?>
                             </option>
                         <?php endforeach; ?>
 
@@ -326,12 +190,10 @@ $totalReservas = $pdo->query("SELECT COUNT(*) FROM reserva")->fetchColumn();
 
                         <?php foreach ($quartos as $quarto): ?>
                             <option
-                                value="<?= $quarto['id_quarto'] ?>"
-                                <?= $idQuarto == $quarto['id_quarto'] ? 'selected' : '' ?>
+                                value="<?= Formatador::escapar((string) $quarto['id_quarto']) ?>"
+                                <?= $idQuarto === (string) $quarto['id_quarto'] ? 'selected' : '' ?>
                             >
-                                Quarto <?= htmlspecialchars($quarto['numero']) ?>
-                                - <?= htmlspecialchars($quarto['tipo_quarto']) ?>
-                                (Até <?= $quarto['capacidade'] ?> hóspedes)
+                                <?= Formatador::escapar(Formatador::descricaoOpcaoQuarto($quarto)) ?>
                             </option>
                         <?php endforeach; ?>
 
@@ -344,7 +206,7 @@ $totalReservas = $pdo->query("SELECT COUNT(*) FROM reserva")->fetchColumn();
                         type="date"
                         name="checkin"
                         id="checkin"
-                        value="<?= htmlspecialchars($checkin) ?>"
+                        value="<?= Formatador::escapar($checkin) ?>"
                         required
                     >
                 </div>
@@ -355,7 +217,7 @@ $totalReservas = $pdo->query("SELECT COUNT(*) FROM reserva")->fetchColumn();
                         type="date"
                         name="checkout"
                         id="checkout"
-                        value="<?= htmlspecialchars($checkout) ?>"
+                        value="<?= Formatador::escapar($checkout) ?>"
                         required
                     >
                 </div>
@@ -370,7 +232,7 @@ $totalReservas = $pdo->query("SELECT COUNT(*) FROM reserva")->fetchColumn();
                         name="quantidade_hospedes"
                         id="quantidade_hospedes"
                         min="1"
-                        value="<?= htmlspecialchars($quantidade) ?>"
+                        value="<?= Formatador::escapar($quantidade) ?>"
                         placeholder="Ex.: 2"
                         required
                     >
@@ -401,35 +263,31 @@ $totalReservas = $pdo->query("SELECT COUNT(*) FROM reserva")->fetchColumn();
             <table>
                 <thead>
                     <tr>
-                        <th>ID</th>
-                        <th>Hóspede</th>
-                        <th>Check-in</th>
-                        <th>Check-out</th>
-                        <th>Status</th>
-                        <th>Valor</th>
+                        <th scope="col">ID</th>
+                        <th scope="col">Hóspede</th>
+                        <th scope="col">Check-in</th>
+                        <th scope="col">Check-out</th>
+                        <th scope="col">Status</th>
+                        <th scope="col">Valor</th>
                     </tr>
                 </thead>
 
                 <tbody>
                     <?php if (count($reservas) > 0): ?>
                         <?php foreach ($reservas as $reserva): ?>
-                            <?php
-                                $statusClasse = strtolower(trim($reserva['status']));
-                                $statusClasse = iconv('UTF-8', 'ASCII//TRANSLIT', $statusClasse);
-                                $statusClasse = preg_replace('/[^a-z0-9-]/', '', $statusClasse);
-                            ?>
+                            <?php $classeStatus = Formatador::classeStatus((string) $reserva['status']); ?>
                             <tr>
-                                <td>#<?= $reserva['id_reserva'] ?></td>
-                                <td><?= htmlspecialchars($reserva['hospede']) ?></td>
-                                <td><?= htmlspecialchars($reserva['checkin_previsto']) ?></td>
-                                <td><?= htmlspecialchars($reserva['checkout_previsto']) ?></td>
+                                <td>#<?= Formatador::escapar((string) $reserva['id_reserva']) ?></td>
+                                <td><?= Formatador::escapar((string) $reserva['hospede']) ?></td>
+                                <td><?= Formatador::escapar((string) $reserva['checkin_previsto']) ?></td>
+                                <td><?= Formatador::escapar((string) $reserva['checkout_previsto']) ?></td>
                                 <td>
-                                    <span class="status status-<?= htmlspecialchars($statusClasse) ?>">
-                                        <?= htmlspecialchars($reserva['status']) ?>
+                                    <span class="status <?= Formatador::escapar($classeStatus) ?>">
+                                        <?= Formatador::escapar((string) $reserva['status']) ?>
                                     </span>
                                 </td>
                                 <td>
-                                    R$ <?= number_format($reserva['valor_total'], 2, ',', '.') ?>
+                                    R$ <?= Formatador::moeda((float) $reserva['valor_total']) ?>
                                 </td>
                             </tr>
                         <?php endforeach; ?>
@@ -461,12 +319,12 @@ $totalReservas = $pdo->query("SELECT COUNT(*) FROM reserva")->fetchColumn();
             <table>
                 <thead>
                     <tr>
-                        <th>Número</th>
-                        <th>Tipo</th>
-                        <th>Andar</th>
-                        <th>Capacidade</th>
-                        <th>Status</th>
-                        <th>Diária</th>
+                        <th scope="col">Número</th>
+                        <th scope="col">Tipo</th>
+                        <th scope="col">Andar</th>
+                        <th scope="col">Capacidade</th>
+                        <th scope="col">Status</th>
+                        <th scope="col">Diária</th>
                     </tr>
                 </thead>
 
@@ -474,16 +332,16 @@ $totalReservas = $pdo->query("SELECT COUNT(*) FROM reserva")->fetchColumn();
                     <?php if (count($quartos) > 0): ?>
                         <?php foreach ($quartos as $quarto): ?>
                             <tr>
-                                <td><?= htmlspecialchars($quarto['numero']) ?></td>
-                                <td><?= htmlspecialchars($quarto['tipo_quarto']) ?></td>
-                                <td><?= htmlspecialchars($quarto['andar']) ?></td>
+                                <td><?= Formatador::escapar((string) $quarto['numero']) ?></td>
+                                <td><?= Formatador::escapar((string) $quarto['tipo_quarto']) ?></td>
+                                <td><?= Formatador::escapar((string) $quarto['andar']) ?></td>
                                 <td>
-                                    <?= htmlspecialchars($quarto['capacidade']) ?>
+                                    <?= Formatador::escapar((string) $quarto['capacidade']) ?>
                                     hóspedes
                                 </td>
-                                <td><?= htmlspecialchars($quarto['status']) ?></td>
+                                <td><?= Formatador::escapar((string) $quarto['status']) ?></td>
                                 <td>
-                                    R$ <?= number_format($quarto['preco_diaria'], 2, ',', '.') ?>
+                                    R$ <?= Formatador::moeda((float) $quarto['preco_diaria']) ?>
                                 </td>
                             </tr>
                         <?php endforeach; ?>
@@ -515,10 +373,10 @@ $totalReservas = $pdo->query("SELECT COUNT(*) FROM reserva")->fetchColumn();
             <table>
                 <thead>
                     <tr>
-                        <th>Nome</th>
-                        <th>CPF</th>
-                        <th>E-mail</th>
-                        <th>Telefone</th>
+                        <th scope="col">Nome</th>
+                        <th scope="col">CPF</th>
+                        <th scope="col">E-mail</th>
+                        <th scope="col">Telefone</th>
                     </tr>
                 </thead>
 
@@ -526,10 +384,10 @@ $totalReservas = $pdo->query("SELECT COUNT(*) FROM reserva")->fetchColumn();
                     <?php if (count($hospedes) > 0): ?>
                         <?php foreach ($hospedes as $hospede): ?>
                             <tr>
-                                <td><?= htmlspecialchars($hospede['nome']) ?></td>
-                                <td><?= htmlspecialchars($hospede['cpf']) ?></td>
-                                <td><?= htmlspecialchars($hospede['email']) ?></td>
-                                <td><?= htmlspecialchars($hospede['telefone']) ?></td>
+                                <td><?= Formatador::escapar((string) $hospede['nome']) ?></td>
+                                <td><?= Formatador::escapar((string) $hospede['cpf']) ?></td>
+                                <td><?= Formatador::escapar((string) $hospede['email']) ?></td>
+                                <td><?= Formatador::escapar((string) $hospede['telefone']) ?></td>
                             </tr>
                         <?php endforeach; ?>
                     <?php else: ?>
@@ -546,7 +404,7 @@ $totalReservas = $pdo->query("SELECT COUNT(*) FROM reserva")->fetchColumn();
     </section>
 
     <footer>
-        Armas & Rosas Hotel — Sistema de Gerenciamento
+        Armas &amp; Rosas Hotel — Sistema de Gerenciamento
     </footer>
 
 </main>
